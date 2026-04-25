@@ -1,0 +1,118 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// Session: managed by @shopify/shopify-app-session-storage-prisma
+// Do not modify field names — the SDK depends on this exact structure
+// ============================================================================
+model Session {
+  id            String    @id
+  shop          String
+  state         String
+  isOnline      Boolean   @default(false)
+  scope         String?
+  expires       DateTime?
+  accessToken   String
+  userId        BigInt?
+  firstName     String?
+  lastName      String?
+  email         String?
+  accountOwner  Boolean   @default(false)
+  locale        String?
+  collaborator  Boolean?  @default(false)
+  emailVerified Boolean?  @default(false)
+  refreshToken        String?
+  refreshTokenExpires DateTime?
+}
+
+// ============================================================================
+// Affiliate: representa cada afiliado configurado por el merchant
+// ============================================================================
+model Affiliate {
+  id                    String       @id @default(cuid())
+  shop                  String
+  code                  String
+  name                  String
+  email                 String?
+  commissionBasisPoints Int          @default(500)
+  active                Boolean      @default(true)
+  createdAt             DateTime     @default(now())
+  updatedAt             DateTime     @updatedAt
+
+  conversions           Conversion[]
+
+  @@unique([shop, code])
+  @@index([shop])
+  @@index([shop, active])
+}
+
+// ============================================================================
+// Conversion: cada venta referida por un afiliado (estado: máquina de estados)
+// ============================================================================
+model Conversion {
+  id              String           @id @default(cuid())
+  shop            String
+  affiliateId     String
+
+  orderId         String
+  orderTotalCents Int
+  commissionCents Int
+
+  status          ConversionStatus @default(PENDING)
+  shopifyChargeId String?
+  failureReason   String?
+  retryCount      Int              @default(0)
+
+  createdAt       DateTime         @default(now())
+  chargedAt       DateTime?
+
+  affiliate       Affiliate        @relation(fields: [affiliateId], references: [id])
+
+  @@unique([shop, orderId])
+  @@index([shop])
+  @@index([shop, status])
+  @@index([shop, createdAt])
+  @@index([affiliateId])
+  @@index([status, createdAt])
+}
+
+enum ConversionStatus {
+  PENDING
+  CHARGED
+  FAILED
+}
+
+// ============================================================================
+// AppSubscription: la suscripción activa Shopify por tienda
+// ============================================================================
+model AppSubscription {
+  id                String    @id @default(cuid())
+  shop              String    @unique
+
+  shopifyChargeId   String
+  shopifyLineItemId String
+
+  status            String
+  cappedAmountCents Int
+  currencyCode      String    @default("USD")
+
+  trialDays         Int       @default(0)
+  test              Boolean   @default(false)
+
+  activatedAt       DateTime?
+  cancelledAt       DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@index([shop])
+  @@index([status])
+}
