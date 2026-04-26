@@ -26,6 +26,7 @@ export default function App() {
           Home
         </Link>
         <Link to="/app/affiliates">Afiliados</Link>
+        <Link to="/app/conversions">Ventas referidas</Link>
       </NavMenu>
       <Outlet />
     </AppProvider>
