@@ -1,6 +1,11 @@
+import shopify from "../shopify.server";
+import { ensureActiveSubscription } from "../lib/subscription.server";
+import { createUsageRecord } from "../lib/billing.server";
+
 // app/routes/api.conversion.tsx
 import type { ActionFunctionArgs } from "react-router";
 import { z } from "zod";
+
 
 import prisma from "../db.server";
 import { verifyRequest } from "../lib/hmac.server";
@@ -228,23 +233,113 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 };
 
 // ============================================================================
-// Background: process usage record (called after responding to pixel)
+// Background usage record processing
 // ============================================================================
 
+/**
+ * Processes a conversion in the background:
+ * 1. Loads conversion + affiliate from DB
+ * 2. Authenticates with Shopify using the offline session for the shop
+ * 3. Ensures an active subscription exists (creates one if needed)
+ * 4. Creates the usage record (5% commission charge)
+ * 5. Updates the conversion status to CHARGED, FAILED, or leaves it PENDING
+ *
+ * Uses unauthenticated.admin(shop) to get an admin client without an active
+ * Shopify request — this is the correct pattern for background workers.
+ *
+ * Idempotency is guaranteed by Shopify itself via idempotencyKey=orderId.
+ * Even if this function runs twice for the same conversion, Shopify won't
+ * create a duplicate usage record.
+ */
 async function processUsageRecord(conversionId: string): Promise<void> {
-  // Placeholder for Phase B step 6: Shopify usage record creation
-  // We need to:
-  // 1. Load the conversion + shop's session from DB
-  // 2. Get an authenticated admin client for that shop
-  // 3. Look up the active subscription's lineItemId
-  // 4. Call createUsageRecord() from billing.server.ts
-  // 5. Update conversion: status=CHARGED + shopifyChargeId, OR status=FAILED + failureReason
-  //
-  // This is intentionally left as a TODO because authenticating from a background
-  // task requires careful handling of Shopify sessions — we'll implement it once
-  // the install hook is in place (next step).
+  // Step 1: Load the conversion with its affiliate
+  const conversion = await prisma.conversion.findUnique({
+    where: { id: conversionId },
+    include: { affiliate: true },
+  });
 
-  console.info(
-    `[api/conversion] processUsageRecord(${conversionId}) — TODO: implement in next step`,
-  );
+  if (!conversion) {
+    console.error(
+      `[processUsageRecord] Conversion ${conversionId} not found in DB`,
+    );
+    return;
+  }
+
+  if (conversion.status !== "PENDING") {
+    console.info(
+      `[processUsageRecord] Conversion ${conversionId} already processed (status: ${conversion.status})`,
+    );
+    return;
+  }
+
+  try {
+    // Step 2: Get an authenticated admin client for the shop using the
+    // offline session that was stored when the merchant first installed the app.
+    const { admin } = await shopify.unauthenticated.admin(conversion.shop);
+
+    // Step 3: Ensure the shop has an active subscription
+    const appUrl = process.env.SHOPIFY_APP_URL ?? "";
+    const isTest = process.env.NODE_ENV !== "production";
+
+    const subscription = await ensureActiveSubscription(
+      admin,
+      conversion.shop,
+      appUrl,
+      isTest,
+    );
+
+    // If subscription is pending merchant approval, leave conversion in PENDING.
+    // It will be retried on the next conversion event for this shop, by which
+    // time the merchant should have approved.
+    if ("pending" in subscription) {
+      console.warn(
+        `[processUsageRecord] Subscription for ${conversion.shop} is pending approval. ` +
+          `Conversion ${conversionId} will be retried later. ` +
+          `Confirmation URL: ${subscription.pending.confirmationUrl}`,
+      );
+      return;
+    }
+
+    // Step 4: Create the usage record (the actual charge)
+    const description = `Commission for order ${conversion.orderId} (5% of $${(conversion.orderTotalCents / 100).toFixed(2)})`;
+
+    const usageRecord = await createUsageRecord(
+      admin,
+      subscription.active.shopifyLineItemId,
+      conversion.commissionCents,
+      description,
+      conversion.orderId, // idempotencyKey — Shopify dedupes by this
+    );
+
+    // Step 5: Mark conversion as charged
+    await prisma.conversion.update({
+      where: { id: conversionId },
+      data: {
+        status: "CHARGED",
+        shopifyChargeId: usageRecord.id,
+        chargedAt: new Date(),
+      },
+    });
+
+    console.info(
+      `[processUsageRecord] Successfully charged conversion ${conversionId}: ` +
+        `$${(conversion.commissionCents / 100).toFixed(2)} via usage record ${usageRecord.id}`,
+    );
+  } catch (err) {
+    // Step 5 (failure path): Mark as failed with reason for debugging
+    const errorMessage = err instanceof Error ? err.message : String(err);
+
+    await prisma.conversion.update({
+      where: { id: conversionId },
+      data: {
+        status: "FAILED",
+        failureReason: errorMessage,
+        retryCount: { increment: 1 },
+      },
+    });
+
+    console.error(
+      `[processUsageRecord] Failed to charge conversion ${conversionId}: ${errorMessage}`,
+    );
+  }
 }
