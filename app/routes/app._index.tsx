@@ -1,340 +1,213 @@
-import { useEffect } from "react";
 import type {
-  ActionFunctionArgs,
   HeadersFunction,
   LoaderFunctionArgs,
 } from "react-router";
-import { useFetcher } from "react-router";
-import { useAppBridge } from "@shopify/app-bridge-react";
-import { authenticate } from "../shopify.server";
+import { Link, useLoaderData } from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 
+import { authenticate } from "../shopify.server";
+import prisma from "../db.server";
+import { formatCents } from "../lib/money";
+
+/**
+ * Dashboard principal del Affiliate & Commission Engine.
+ *
+ * Muestra métricas clave del programa de afiliados:
+ *
+ * 1. Total ventas referidas (suma de orderTotalCents)
+ * 2. Comisión generada para la app (5% fija que cobra Converxity)
+ * 3. Comisión a pagar a afiliados (variable según commissionBasisPoints
+ *    de cada afiliado — calculada en runtime sobre orderTotalCents)
+ *
+ * Adicionalmente muestra:
+ * - Cantidad de afiliados activos
+ * - Última actividad (timestamp de la última conversion)
+ *
+ * Las métricas filtran SOLO conversions con status CHARGED para reflejar
+ * el dinero real ya facturado (no incluye PENDING ni FAILED).
+ */
+
 export const loader = async ({ request }: LoaderFunctionArgs) => {
-  await authenticate.admin(request);
+  const { session } = await authenticate.admin(request);
 
-  return null;
-};
+  // ===========================================================================
+  // Aggregate metrics — solo conversions cobradas (status = CHARGED)
+  // ===========================================================================
 
-export const action = async ({ request }: ActionFunctionArgs) => {
-  const { admin } = await authenticate.admin(request);
-  const color = ["Red", "Orange", "Yellow", "Green"][
-    Math.floor(Math.random() * 4)
-  ];
-  const response = await admin.graphql(
-    `#graphql
-      mutation populateProduct($product: ProductCreateInput!) {
-        productCreate(product: $product) {
-          product {
-            id
-            title
-            handle
-            status
-            variants(first: 10) {
-              edges {
-                node {
-                  id
-                  price
-                  barcode
-                  createdAt
-                }
-              }
-            }
-            demoInfo: metafield(namespace: "$app", key: "demo_info") {
-              jsonValue
-            }
-          }
-        }
-      }`,
-    {
-      variables: {
-        product: {
-          title: `${color} Snowboard`,
-          metafields: [
-            {
-              namespace: "$app",
-              key: "demo_info",
-              value: "Created by React Router Template",
-            },
-          ],
-        },
+  // Cargamos las conversions con sus afiliados para calcular la comisión
+  // del afiliado en runtime (depende de cada commissionBasisPoints individual).
+  const chargedConversions = await prisma.conversion.findMany({
+    where: { shop: session.shop, status: "CHARGED" },
+    include: {
+      affiliate: {
+        select: { commissionBasisPoints: true },
       },
     },
-  );
-  const responseJson = await response.json();
+  });
 
-  const product = responseJson.data!.productCreate!.product!;
-  const variantId = product.variants.edges[0]!.node!.id!;
-
-  const variantResponse = await admin.graphql(
-    `#graphql
-    mutation shopifyReactRouterTemplateUpdateVariant($productId: ID!, $variants: [ProductVariantsBulkInput!]!) {
-      productVariantsBulkUpdate(productId: $productId, variants: $variants) {
-        productVariants {
-          id
-          price
-          barcode
-          createdAt
-        }
-      }
-    }`,
-    {
-      variables: {
-        productId: product.id,
-        variants: [{ id: variantId, price: "100.00" }],
-      },
-    },
+  // Total ventas referidas (suma de orderTotalCents)
+  const totalSalesCents = chargedConversions.reduce(
+    (sum, c) => sum + c.orderTotalCents,
+    0,
   );
 
-  const variantResponseJson = await variantResponse.json();
-
-  const metaobjectResponse = await admin.graphql(
-    `#graphql
-    mutation shopifyReactRouterTemplateUpsertMetaobject($handle: MetaobjectHandleInput!, $metaobject: MetaobjectUpsertInput!) {
-      metaobjectUpsert(handle: $handle, metaobject: $metaobject) {
-        metaobject {
-          id
-          handle
-          title: field(key: "title") {
-            jsonValue
-          }
-          description: field(key: "description") {
-            jsonValue
-          }
-        }
-        userErrors {
-          field
-          message
-        }
-      }
-    }`,
-    {
-      variables: {
-        handle: {
-          type: "$app:example",
-          handle: "demo-entry",
-        },
-        metaobject: {
-          fields: [
-            { key: "title", value: "Demo Entry" },
-            {
-              key: "description",
-              value:
-                "This metaobject was created by the Shopify app template to demonstrate the metaobject API.",
-            },
-          ],
-        },
-      },
-    },
+  // Comisión para la app (5% fijo — viene de commissionCents que ya está calculado)
+  const totalAppCommissionCents = chargedConversions.reduce(
+    (sum, c) => sum + c.commissionCents,
+    0,
   );
 
-  const metaobjectResponseJson = await metaobjectResponse.json();
+  // Comisión para los afiliados (variable por afiliado)
+  // Fórmula: orderTotalCents * commissionBasisPoints / 10000
+  const totalAffiliateCommissionCents = chargedConversions.reduce((sum, c) => {
+    const cents = Math.round(
+      (c.orderTotalCents * c.affiliate.commissionBasisPoints) / 10000,
+    );
+    return sum + cents;
+  }, 0);
+
+  // Métricas adicionales
+  const activeAffiliatesCount = await prisma.affiliate.count({
+    where: { shop: session.shop, active: true },
+  });
+
+  const totalConversionsCount = chargedConversions.length;
+
+  // Última actividad (incluye PENDING para mostrar actividad reciente)
+  const lastConversion = await prisma.conversion.findFirst({
+    where: { shop: session.shop },
+    orderBy: { createdAt: "desc" },
+    select: { createdAt: true, status: true },
+  });
 
   return {
-    product: responseJson!.data!.productCreate!.product,
-    variant:
-      variantResponseJson!.data!.productVariantsBulkUpdate!.productVariants,
-    metaobject:
-      metaobjectResponseJson!.data!.metaobjectUpsert!.metaobject,
+    totalSalesCents,
+    totalAppCommissionCents,
+    totalAffiliateCommissionCents,
+    activeAffiliatesCount,
+    totalConversionsCount,
+    lastConversion,
   };
 };
 
-export default function Index() {
-  const fetcher = useFetcher<typeof action>();
+export default function DashboardIndex() {
+  const data = useLoaderData<typeof loader>();
 
-  const shopify = useAppBridge();
-  const isLoading =
-    ["loading", "submitting"].includes(fetcher.state) &&
-    fetcher.formMethod === "POST";
-
-  useEffect(() => {
-    if (fetcher.data?.product?.id) {
-      shopify.toast.show("Product created");
-    }
-  }, [fetcher.data?.product?.id, shopify]);
-
-  const generateProduct = () => fetcher.submit({}, { method: "POST" });
+  const lastActivityText = data.lastConversion
+    ? new Date(data.lastConversion.createdAt).toLocaleString("es-EC", {
+        dateStyle: "long",
+        timeStyle: "short",
+      })
+    : "Sin actividad aún";
 
   return (
-    <s-page heading="Shopify app template">
-      <s-button slot="primary-action" onClick={generateProduct}>
-        Generate a product
-      </s-button>
+    <s-page heading="Dashboard">
+      <Link to="/app/affiliates" slot="primary-action">
+        <s-button variant="primary">Gestionar afiliados</s-button>
+      </Link>
 
-      <s-section heading="Congrats on creating a new Shopify app 🎉">
-        <s-paragraph>
-          This embedded app template uses{" "}
-          <s-link
-            href="https://shopify.dev/docs/apps/tools/app-bridge"
-            target="_blank"
-          >
-            App Bridge
-          </s-link>{" "}
-          interface examples like an{" "}
-          <s-link href="/app/additional">additional page in the app nav</s-link>
-          , as well as an{" "}
-          <s-link
-            href="https://shopify.dev/docs/api/admin-graphql"
-            target="_blank"
-          >
-            Admin GraphQL
-          </s-link>{" "}
-          mutation demo, to provide a starting point for app development.
-        </s-paragraph>
-      </s-section>
-      <s-section heading="Get started with products">
-        <s-paragraph>
-          Generate a product with GraphQL and get the JSON output for that
-          product. Learn more about the{" "}
-          <s-link
-            href="https://shopify.dev/docs/api/admin-graphql/latest/mutations/productCreate"
-            target="_blank"
-          >
-            productCreate
-          </s-link>{" "}
-          mutation in our API references. Includes a product{" "}
-          <s-link
-            href="https://shopify.dev/docs/apps/build/custom-data/metafields"
-            target="_blank"
-          >
-            metafield
-          </s-link>{" "}
-          and{" "}
-          <s-link
-            href="https://shopify.dev/docs/apps/build/custom-data/metaobjects"
-            target="_blank"
-          >
-            metaobject
-          </s-link>
-          .
-        </s-paragraph>
+      {/* ============================================================ */}
+      {/* Métricas principales (3 cards en grid) */}
+      {/* ============================================================ */}
+      <s-section heading="Métricas del programa">
         <s-stack direction="inline" gap="base">
-          <s-button
-            onClick={generateProduct}
-            {...(isLoading ? { loading: true } : {})}
+          {/* Card 1: Total ventas referidas */}
+          <s-box
+            padding="base"
+            borderWidth="base"
+            borderRadius="base"
+            background="subdued"
+            inlineSize="33%"
           >
-            Generate a product
-          </s-button>
-          {fetcher.data?.product && (
-            <s-button
-              onClick={() => {
-                shopify.intents.invoke?.("edit:shopify/Product", {
-                  value: fetcher.data?.product?.id,
-                });
-              }}
-              target="_blank"
-              variant="tertiary"
-            >
-              Edit product
-            </s-button>
-          )}
-        </s-stack>
-        {fetcher.data?.product && (
-          <s-section heading="productCreate mutation">
-            <s-stack direction="block" gap="base">
-              <s-box
-                padding="base"
-                borderWidth="base"
-                borderRadius="base"
-                background="subdued"
-              >
-                <pre style={{ margin: 0 }}>
-                  <code>{JSON.stringify(fetcher.data.product, null, 2)}</code>
-                </pre>
-              </s-box>
-
-              <s-heading>productVariantsBulkUpdate mutation</s-heading>
-              <s-box
-                padding="base"
-                borderWidth="base"
-                borderRadius="base"
-                background="subdued"
-              >
-                <pre style={{ margin: 0 }}>
-                  <code>{JSON.stringify(fetcher.data.variant, null, 2)}</code>
-                </pre>
-              </s-box>
-
-              <s-heading>metaobjectUpsert mutation</s-heading>
-              <s-box
-                padding="base"
-                borderWidth="base"
-                borderRadius="base"
-                background="subdued"
-              >
-                <pre style={{ margin: 0 }}>
-                  <code>
-                    {JSON.stringify(fetcher.data.metaobject, null, 2)}
-                  </code>
-                </pre>
-              </s-box>
+            <s-stack direction="block" gap="small-200">
+              <s-text type="strong">Ventas referidas</s-text>
+              <s-heading>{formatCents(data.totalSalesCents)}</s-heading>
+              <s-paragraph>
+                {data.totalConversionsCount}{" "}
+                {data.totalConversionsCount === 1
+                  ? "venta cobrada"
+                  : "ventas cobradas"}
+              </s-paragraph>
             </s-stack>
-          </s-section>
-        )}
+          </s-box>
+
+          {/* Card 2: Comisión de la app */}
+          <s-box
+            padding="base"
+            borderWidth="base"
+            borderRadius="base"
+            background="subdued"
+            inlineSize="33%"
+          >
+            <s-stack direction="block" gap="small-200">
+              <s-text type="strong">Comisión de la app</s-text>
+              <s-heading>
+                {formatCents(data.totalAppCommissionCents)}
+              </s-heading>
+              <s-paragraph>5% fijo sobre cada venta referida</s-paragraph>
+            </s-stack>
+          </s-box>
+
+          {/* Card 3: Comisión a afiliados */}
+          <s-box
+            padding="base"
+            borderWidth="base"
+            borderRadius="base"
+            background="subdued"
+            inlineSize="33%"
+          >
+            <s-stack direction="block" gap="small-200">
+              <s-text type="strong">Comisión a afiliados</s-text>
+              <s-heading>
+                {formatCents(data.totalAffiliateCommissionCents)}
+              </s-heading>
+              <s-paragraph>
+                Total a pagar según comisión configurada
+              </s-paragraph>
+            </s-stack>
+          </s-box>
+        </s-stack>
       </s-section>
 
-      <s-section slot="aside" heading="App template specs">
+      {/* ============================================================ */}
+      {/* Resumen secundario */}
+      {/* ============================================================ */}
+      <s-section heading="Resumen">
+        <s-stack direction="block" gap="base">
+          <s-paragraph>
+            <s-text type="strong">Afiliados activos:</s-text>{" "}
+            {data.activeAffiliatesCount}
+          </s-paragraph>
+          <s-paragraph>
+            <s-text type="strong">Última actividad:</s-text> {lastActivityText}
+          </s-paragraph>
+        </s-stack>
+      </s-section>
+
+      {/* ============================================================ */}
+      {/* Información sobre el modelo de monetización */}
+      {/* ============================================================ */}
+      <s-section slot="aside" heading="Sobre el modelo">
         <s-paragraph>
-          <s-text>Framework: </s-text>
-          <s-link href="https://reactrouter.com/" target="_blank">
-            React Router
-          </s-link>
+          Esta app cobra una tarifa de servicio del{" "}
+          <s-text type="strong">5% sobre cada venta referida</s-text>, hasta un
+          máximo de $100 USD/mes (capped amount).
         </s-paragraph>
         <s-paragraph>
-          <s-text>Interface: </s-text>
-          <s-link
-            href="https://shopify.dev/docs/api/app-home/using-polaris-components"
-            target="_blank"
-          >
-            Polaris web components
-          </s-link>
-        </s-paragraph>
-        <s-paragraph>
-          <s-text>API: </s-text>
-          <s-link
-            href="https://shopify.dev/docs/api/admin-graphql"
-            target="_blank"
-          >
-            GraphQL
-          </s-link>
-        </s-paragraph>
-        <s-paragraph>
-          <s-text>Custom data: </s-text>
-          <s-link
-            href="https://shopify.dev/docs/apps/build/custom-data"
-            target="_blank"
-          >
-            Metafields &amp; metaobjects
-          </s-link>
-        </s-paragraph>
-        <s-paragraph>
-          <s-text>Database: </s-text>
-          <s-link href="https://www.prisma.io/" target="_blank">
-            Prisma
-          </s-link>
+          Cada afiliado tiene su propio porcentaje de comisión, configurable
+          desde la página de gestión de afiliados.
         </s-paragraph>
       </s-section>
 
-      <s-section slot="aside" heading="Next steps">
-        <s-unordered-list>
-          <s-list-item>
-            Build an{" "}
-            <s-link
-              href="https://shopify.dev/docs/apps/getting-started/build-app-example"
-              target="_blank"
-            >
-              example app
-            </s-link>
-          </s-list-item>
-          <s-list-item>
-            Explore Shopify&apos;s API with{" "}
-            <s-link
-              href="https://shopify.dev/docs/apps/tools/graphiql-admin-api"
-              target="_blank"
-            >
-              GraphiQL
-            </s-link>
-          </s-list-item>
-        </s-unordered-list>
+      <s-section slot="aside" heading="Acciones rápidas">
+        <s-stack direction="block" gap="small-200">
+          <Link to="/app/affiliates/new">
+            <s-button variant="secondary">Crear nuevo afiliado</s-button>
+          </Link>
+          <Link to="/app/affiliates">
+            <s-button variant="tertiary">Ver todos los afiliados</s-button>
+          </Link>
+        </s-stack>
       </s-section>
     </s-page>
   );

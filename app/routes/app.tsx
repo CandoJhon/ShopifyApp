@@ -1,6 +1,7 @@
 import type { HeadersFunction, LoaderFunctionArgs } from "react-router";
-import { Outlet, useLoaderData, useRouteError } from "react-router";
+import { Link, Outlet, useLoaderData, useRouteError } from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
+import { NavMenu } from "@shopify/app-bridge-react";
 import { AppProvider } from "@shopify/shopify-app-react-router/react";
 
 import { authenticate } from "../shopify.server";
@@ -8,8 +9,7 @@ import { authenticate } from "../shopify.server";
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   // Authenticate the request. The session is created/refreshed automatically.
   // Subscription is NOT required here — it's created lazily on first conversion
-  // (see ensureActiveSubscription in lib/subscription.server.ts, called from
-  // the background processUsageRecord flow in api.conversion.tsx).
+  // (see ensureActiveSubscription in lib/subscription.server.ts).
   await authenticate.admin(request);
 
   return {
@@ -21,11 +21,12 @@ export default function App() {
   const { apiKey } = useLoaderData<typeof loader>();
   return (
     <AppProvider embedded apiKey={apiKey}>
-      <s-app-nav>
-        <s-link href="/app">Home</s-link>
-        <s-link href="/app/affiliates">Afiliados</s-link>
-        <s-link href="/app/conversions">Ventas referidas</s-link>
-      </s-app-nav>
+      <NavMenu>
+        <Link to="/app" rel="home">
+          Home
+        </Link>
+        <Link to="/app/affiliates">Afiliados</Link>
+      </NavMenu>
       <Outlet />
     </AppProvider>
   );
