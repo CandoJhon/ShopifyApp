@@ -3,47 +3,14 @@ import { Outlet, useLoaderData, useRouteError } from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { AppProvider } from "@shopify/shopify-app-react-router/react";
 
-import { authenticate, USAGE_PLAN } from "../shopify.server";
-import { syncSubscriptionState } from "../lib/subscription.server";
+import { authenticate } from "../shopify.server";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
-  const { billing, session } = await authenticate.admin(request);
-
-  // Determine if this is a test charge. Dev stores require test=true otherwise
-  // Shopify rejects the subscription. We use NODE_ENV as the discriminator.
-  const isTest = process.env.NODE_ENV !== "production";
-
-  // billing.require enforces that an active subscription exists before allowing
-  // access to the app. If none exists, onFailure runs which redirects the
-  // merchant to Shopify's approval page via billing.request.
-  //
-  // Type assertions ('as any') are needed here because the SDK's billing types
-  // use conditional generics that fail to infer plan names correctly.
-  // The runtime behavior is correct; this is purely a TypeScript inference issue
-  // with @shopify/shopify-app-react-router@1.2.0.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  await billing.require({
-    plans: [USAGE_PLAN],
-    isTest,
-    onFailure: async () =>
-      billing.request({
-        plan: USAGE_PLAN,
-        isTest,
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      } as any),
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  } as any);
-
-  // Sync the active subscription state to our local DB.
-  // Non-blocking: if Shopify is rate-limited, the merchant can still browse the app.
-  try {
-    await syncSubscriptionState(billing, session.shop, USAGE_PLAN, isTest);
-  } catch (err) {
-    console.error(
-      `[app loader] Failed to sync subscription for ${session.shop}:`,
-      err,
-    );
-  }
+  // Authenticate the request. The session is created/refreshed automatically.
+  // Subscription is NOT required here — it's created lazily on first conversion
+  // (see ensureActiveSubscription in lib/subscription.server.ts, called from
+  // the background processUsageRecord flow in api.conversion.tsx).
+  await authenticate.admin(request);
 
   return {
     apiKey: process.env.SHOPIFY_API_KEY ?? "",

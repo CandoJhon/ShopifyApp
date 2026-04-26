@@ -2,16 +2,11 @@ import "@shopify/shopify-app-react-router/adapters/node";
 import {
   ApiVersion,
   AppDistribution,
-  BillingInterval,
   shopifyApp,
 } from "@shopify/shopify-app-react-router/server";
 import { PrismaSessionStorage } from "@shopify/shopify-app-session-storage-prisma";
 
 import prisma from "./db.server";
-
-// Plan name exported so we can reference it from loaders/actions
-// e.g. billing.require({ plans: [USAGE_PLAN] })
-export const USAGE_PLAN = "Affiliate Engine - 5 percent per sale";
 
 const shopify = shopifyApp({
   apiKey: process.env.SHOPIFY_API_KEY,
@@ -27,21 +22,6 @@ const shopify = shopifyApp({
   distribution: AppDistribution.AppStore,
   future: {
     expiringOfflineAccessTokens: true,
-  },
-  // Billing configuration: usage-based plan capped at $100/month.
-  // Each referred sale triggers a usage record (5% of the sale) created via
-  // billing.createUsageRecord() in the conversion processing flow.
-  billing: {
-    [USAGE_PLAN]: {
-      lineItems: [
-        {
-          amount: 100,
-          currencyCode: "USD",
-          interval: BillingInterval.Usage,
-          terms: "5 percent commission per referred sale, capped at 100 USD per month",
-        },
-      ],
-    },
   },
   ...(process.env.SHOP_CUSTOM_DOMAIN
     ? { customShopDomains: [process.env.SHOP_CUSTOM_DOMAIN] }
