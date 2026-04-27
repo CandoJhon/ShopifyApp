@@ -1,0 +1,23 @@
+name = "affiliate-pixel"
+type = "web_pixel_extension"
+uid = "a8c27daf-4a0c-7bd4-96a0-311fb5cad2fe91eb4372"
+runtime_context = "strict"
+
+[settings]
+type = "object"
+
+[settings.fields.backendUrl]
+name = "Backend URL"
+description = "URL of the affiliate-engine backend (e.g., https://your-app.trycloudflare.com)"
+type = "single_line_text_field"
+validations = [
+  { name = "min", value = "1" }
+]
+
+[settings.fields.hmacSecret]
+name = "HMAC Secret"
+description = "Shared secret for HMAC SHA-256 signing. Must match HMAC_SECRET env var on backend."
+type = "single_line_text_field"
+validations = [
+  { name = "min", value = "32" }
+]

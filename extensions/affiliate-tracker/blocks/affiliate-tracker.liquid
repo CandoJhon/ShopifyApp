@@ -1,0 +1,78 @@
+{% comment %}
+  Affiliate Tracker — Theme App Extension Block
+
+  Detects '?ref=CODIGO' in the URL and persists the affiliate code in two places:
+  1. localStorage (for client-side tracking and analytics)
+  2. A cookie 'affiliate_ref' (so the Web Pixel sandbox can read it via browser.cookie API)
+
+  Why both?
+  - localStorage is convenient for the storefront's own JS but is NOT accessible
+    from the Web Pixel sandbox (sandboxed iframe with isolated context)
+  - Cookies with SameSite=Lax are accessible cross-context, including from the pixel
+  - This dual-write pattern is what production affiliate apps use (LeadDyno, Refersion)
+
+  Persistence: 30 days. After that, the affiliate code expires.
+  This balances tracking accuracy (long enough for delayed conversions) with
+  user privacy (not perpetual tracking).
+
+  This block is loaded site-wide via 'target: head' so it runs on every page,
+  capturing the ref param wherever the user lands first.
+{% endcomment %}
+
+<script>
+  (function () {
+    'use strict';
+
+    var COOKIE_NAME = 'affiliate_ref';
+    var STORAGE_KEY = 'affiliateCode';
+    var MAX_AGE_DAYS = 30;
+
+    function setCookie(name, value, days) {
+      var expires = new Date();
+      expires.setTime(expires.getTime() + days * 24 * 60 * 60 * 1000);
+      document.cookie =
+        name + '=' + encodeURIComponent(value) +
+        ';expires=' + expires.toUTCString() +
+        ';path=/' +
+        ';SameSite=Lax' +
+        ';Secure';
+    }
+
+    function getRefFromUrl() {
+      var params = new URLSearchParams(window.location.search);
+      return params.get('ref');
+    }
+
+    function persistAffiliateCode(code) {
+      try {
+        // Normalize: uppercase + trim, matching the Affiliate.code stored in BD
+        var normalized = String(code).trim().toUpperCase();
+
+        // Validate format: alphanumeric, 3-32 chars (matches our backend regex)
+        if (!/^[A-Z0-9]{3,32}$/.test(normalized)) {
+          return;
+        }
+
+        // Write to both storage mechanisms
+        localStorage.setItem(STORAGE_KEY, normalized);
+        setCookie(COOKIE_NAME, normalized, MAX_AGE_DAYS);
+      } catch (err) {
+        // Silent failure — tracking is non-critical to the storefront UX
+        // Possible causes: localStorage disabled (private browsing), cookie blocked
+      }
+    }
+
+    var refCode = getRefFromUrl();
+    if (refCode) {
+      persistAffiliateCode(refCode);
+    }
+  })();
+</script>
+
+{% schema %}
+{
+  "name": "Affiliate Tracker",
+  "target": "head",
+  "settings": []
+}
+{% endschema %}

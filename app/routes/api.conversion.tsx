@@ -3,7 +3,7 @@ import { ensureActiveSubscription } from "../lib/subscription.server";
 import { createUsageRecord } from "../lib/billing.server";
 
 // app/routes/api.conversion.tsx
-import type { ActionFunctionArgs } from "react-router";
+import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { z } from "zod";
 
 
@@ -13,6 +13,46 @@ import {
   parseAmountToCents,
   calculateCommissionCents,
 } from "../lib/money";
+
+// =============================================================================
+// CORS handling for the Web Pixel
+// =============================================================================
+//
+// The Web Pixel runs in a sandboxed iframe served from a Shopify domain
+// (e.g., https://shop.myshopify.com), but our backend lives on a different
+// origin (the Cloudflare tunnel during dev, the deployment URL in prod).
+//
+// Cross-origin requests with custom headers (like x-affiliate-signature)
+// trigger a CORS preflight OPTIONS request from the browser. We must:
+// 1. Respond to OPTIONS with the appropriate Access-Control-* headers
+// 2. Include Access-Control-Allow-Origin on the actual POST response
+//
+// We allow any origin because:
+// - The pixel can be installed on any merchant's storefront
+// - Security comes from HMAC signature verification, not origin matching
+// - Shopify itself sets the Origin header to the merchant's domain
+// =============================================================================
+
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, x-affiliate-signature",
+  "Access-Control-Max-Age": "86400", // Cache preflight for 24h to reduce overhead
+};
+
+// Loader handles GET and OPTIONS requests
+export const loader = async ({ request }: LoaderFunctionArgs) => {
+  if (request.method === "OPTIONS") {
+    return new Response(null, {
+      status: 204,
+      headers: CORS_HEADERS,
+    });
+  }
+  return new Response("Method not allowed", {
+    status: 405,
+    headers: CORS_HEADERS,
+  });
+};
 
 /**
  * POST /api/conversion
@@ -65,7 +105,10 @@ function errorResponse(status: number, code: string, message: string): Response 
     JSON.stringify({ error: { code, message } }),
     {
       status,
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        ...CORS_HEADERS,
+      },
     },
   );
 }
@@ -75,7 +118,10 @@ function successResponse(data: object): Response {
     JSON.stringify({ success: true, ...data }),
     {
       status: 200,
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        ...CORS_HEADERS,
+      },
     },
   );
 }
