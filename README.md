@@ -57,39 +57,39 @@ graph TB
         B[Theme App Extension<br/>captura ref<br/>cookie + localStorage]
         C[Cliente compra<br/>y completa checkout]
     end
-
+ 
     subgraph Pixel["🎯 Web Pixel Extension"]
         D[Suscrito a<br/>checkout_completed]
         E[Lee cookie<br/>affiliate_ref]
         F[Computa HMAC<br/>SHA-256]
         G[POST signed<br/>al backend]
     end
-
+ 
     subgraph Backend["⚙️ Backend - React Router"]
-        H[/api/conversion]
+        H["/api/conversion"]
         I[Verifica HMAC<br/>+ valida con Zod]
         J[Persiste Conversion<br/>status PENDING]
         K[Worker async<br/>processUsageRecord]
     end
-
+ 
     subgraph Shopify["🛍️ Shopify Admin API"]
         L[appSubscriptionCreate<br/>lazy init al primer cobro]
         M[appUsageRecordCreate<br/>idempotencyKey=orderId]
     end
-
+ 
     subgraph DB["💾 Prisma + SQLite/PostgreSQL"]
         N[(Affiliate)]
         O[(Conversion)]
         P[(AppSubscription)]
         Q[(Session)]
     end
-
+ 
     subgraph Admin["📊 Merchant Admin UI - Polaris"]
         R[Dashboard métricas]
         S[CRUD Afiliados]
         T[Listado conversions]
     end
-
+ 
     A --> B
     B --> C
     C --> D
@@ -109,7 +109,7 @@ graph TB
     R -.lee.-> N
     S -.CRUD.-> N
     T -.lee.-> O
-
+ 
     style Storefront fill:#e3f2fd
     style Pixel fill:#fff3e0
     style Backend fill:#e8f5e9
@@ -145,25 +145,25 @@ sequenceDiagram
     participant DB as Prisma DB
     participant WK as Worker async
     participant SH as Shopify<br/>Admin API
-
+ 
     V->>TE: GET /?ref=TIENDASMART
     TE->>CK: set affiliate_ref<br/>(30 días)
     Note over V,CK: Captura tráfico
-
+ 
     V->>V: Navega y agrega al carrito
     V->>V: Completa checkout
     V->>WP: checkout_completed event
-
+ 
     WP->>CK: read affiliate_ref
     WP->>WP: compute HMAC SHA-256<br/>(payload + secret)
     WP->>BE: POST /api/conversion<br/>x-affiliate-signature: <hmac>
     Note over WP,BE: Tracking conversión
-
+ 
     BE->>BE: verifySignature<br/>(timingSafeEqual)
     BE->>BE: validate payload (Zod)
     BE->>DB: INSERT Conversion<br/>(status=PENDING)
     Note over BE,DB: UNIQUE(shop, orderId)<br/>previene duplicados
-
+ 
     alt orderId ya existe
         DB-->>BE: P2002 error
         BE-->>WP: 200 OK (silent)
@@ -172,9 +172,9 @@ sequenceDiagram
         BE->>WK: enqueue task
         BE-->>WP: 200 OK (inmediato)
     end
-
+ 
     Note over WK,SH: Procesamiento async
-
+ 
     WK->>SH: getActiveSubscription
     alt sin suscripción
         WK->>SH: appSubscriptionCreate<br/>(capped $100 USD)
@@ -834,7 +834,7 @@ Para el escenario de Black Friday descrito en el documento (*"app instalada en m
 
 ```mermaid
 graph LR
-    A[/api/conversion] --> B[BullMQ enqueue]
+    A["/api/conversion"] --> B[BullMQ enqueue]
     B --> C[(Redis)]
     C --> D[Worker pool 1]
     C --> E[Worker pool 2]
